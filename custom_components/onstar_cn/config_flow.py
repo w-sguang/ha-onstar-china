@@ -9,7 +9,9 @@ from homeassistant.config_entries import ConfigFlow, ConfigFlowResult
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import OnStarApi, OnStarAuthError, OnStarError, OnStarPinError
-from .const import CONF_PERM_TOKEN, CONF_PIN, CONF_USERNAME, CONF_VIN, DOMAIN
+from .const import (
+    CONF_GEOCODE, CONF_PERM_TOKEN, CONF_PIN, CONF_USERNAME, CONF_VIN, DOMAIN,
+)
 
 STEP_USER_SCHEMA = vol.Schema(
     {
@@ -17,6 +19,7 @@ STEP_USER_SCHEMA = vol.Schema(
         vol.Required(CONF_PERM_TOKEN): str,
         vol.Required(CONF_VIN): str,
         vol.Optional(CONF_PIN, default=""): str,
+        vol.Optional(CONF_GEOCODE, default=False): bool,
     }
 )
 STEP_TOKEN_SCHEMA = vol.Schema({vol.Required(CONF_PERM_TOKEN): str})
@@ -103,6 +106,7 @@ class OnStarConfigFlow(ConfigFlow, domain=DOMAIN):
                         CONF_PERM_TOKEN: user_input[CONF_PERM_TOKEN].strip(),
                         CONF_VIN: vin,
                         CONF_PIN: pin,
+                        CONF_GEOCODE: bool(user_input.get(CONF_GEOCODE, False)),
                     },
                 )
         else:
@@ -110,6 +114,7 @@ class OnStarConfigFlow(ConfigFlow, domain=DOMAIN):
                 CONF_USERNAME: entry.data[CONF_USERNAME],
                 CONF_VIN: entry.data[CONF_VIN],
                 CONF_PIN: entry.data.get(CONF_PIN, ""),
+                CONF_GEOCODE: entry.data.get(CONF_GEOCODE, False),
                 CONF_PERM_TOKEN: "",
             }
         return self.async_show_form(

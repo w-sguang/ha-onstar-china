@@ -3,18 +3,20 @@
     "step": {
       "user": {
         "title": "OnStar China (安吉星)",
-        "description": "You need one captured login request from the OnStar **WeChat mini-program** (OnStar does not allow account/password login outside WeChat).\n\n**How to get it:**\n1. Capture mini-program traffic with Reqable / Charles / Stream\n2. Open the mini-program → Me → sign out → sign in again (WeChat one-tap login)\n3. Find the `oauth/wechatRegisterAndLogIn` request and copy:\n\n• **User ID**: `idpUserId`, e.g. `LADPA017243106`\n• **perm_token**: from the same login response (256 chars)\n• **VIN**: 17 characters\n\n**Service PIN (optional)**: locking / unlocking / remote start / horn & lights are *write* commands and require your OnStar service PIN (the one the app asks for). Leave it empty to use read-only vehicle data.",
+        "description": "You need one captured login request from the OnStar **WeChat mini-program** (OnStar does not allow account/password login outside WeChat).\n\n**How to get it:**\n1. Capture mini-program traffic with Reqable / Charles / Stream\n2. Open the mini-program → Me → sign out → sign in again (WeChat one-tap login)\n3. Find the `oauth/wechatRegisterAndLogIn` request and copy:\n\n• **User ID**: `idpUserId`, e.g. `LADPA017243106`\n• **perm_token**: from the same login response (256 chars)\n• **VIN**: 17 characters\n\n**Service PIN (optional)**: locking / unlocking / remote start / horn & lights are *write* commands and require your OnStar service PIN (the one the app asks for). Vehicle location also requires it. Leave it empty to use read-only vehicle data.",
         "data": {
           "username": "User ID (idpUserId)",
           "perm_token": "perm_token",
           "vin": "VIN",
-          "pin": "Service PIN (optional)"
+          "pin": "Service PIN (optional)",
+          "geocode": "Reverse geocode (optional)"
         },
         "data_description": {
           "username": "idpUserId field of the captured oauth/wechatRegisterAndLogIn request",
           "perm_token": "perm_token from the same login response; refreshes itself long-term",
           "vin": "17-character VIN",
-          "pin": "Required for write commands only; leave empty for read-only sensors"
+          "pin": "Required for write commands only; leave empty for read-only sensors",
+          "geocode": "When on, the vehicle coordinates are sent to OpenStreetMap to get a street address (privacy-sensitive; off by default)"
         }
       },
       "reconfigure": {
@@ -24,7 +26,8 @@
           "username": "User ID (idpUserId)",
           "perm_token": "perm_token",
           "vin": "VIN",
-          "pin": "Service PIN (optional)"
+          "pin": "Service PIN (optional)",
+          "geocode": "Reverse geocode (optional)"
         }
       },
       "reauth_confirm": {

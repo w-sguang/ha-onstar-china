@@ -159,7 +159,9 @@ class OnStarLastCommand(SensorEntity):
             self.hass.bus.async_listen(EVENT_COMMAND, self._handle)
         )
 
-    def _handle(self, event) -> None:
+    async def _handle(self, event) -> None:
+        # 注意：必须是协程。HA 会把同步监听回调放到执行器线程里跑，
+        # 那里调 async_write_ha_state 会变成空操作（状态不更新）。
         d = event.data
         ok = d.get("success")
         self._state = "成功" if ok else "失败"

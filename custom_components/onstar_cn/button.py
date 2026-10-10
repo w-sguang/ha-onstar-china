@@ -12,17 +12,23 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .api import OnStarApi, OnStarError
 from .const import (
-    CMD_CANCEL_FLASH, CMD_CANCEL_START, CMD_FLASH, CMD_START, DOMAIN, EVENT_COMMAND,
+    CMD_CANCEL_FLASH, CMD_CANCEL_START, CMD_DIAGNOSTICS, CMD_FLASH, CMD_LOCK,
+    CMD_LOCATION, CMD_START, CMD_UNLOCK, DOMAIN, EVENT_COMMAND,
 )
 from .entity import build_device_info
 
 _LOGGER = logging.getLogger(__name__)
 
+# (key, 显示名, 指令, 后处理 action)
 BUTTONS = [
-    ("remote_start", "远程启动", CMD_START),
-    ("cancel_start", "取消启动", CMD_CANCEL_START),
-    ("flash_horn", "闪灯鸣笛", CMD_FLASH),
-    ("cancel_flash", "取消闪灯鸣笛", CMD_CANCEL_FLASH),
+    ("unlock_door", "解锁车门", CMD_UNLOCK, None),
+    ("lock_door", "上锁车门", CMD_LOCK, None),
+    ("remote_start", "远程启动", CMD_START, None),
+    ("cancel_start", "取消启动", CMD_CANCEL_START, None),
+    ("flash_horn", "闪灯鸣笛", CMD_FLASH, None),
+    ("cancel_flash", "取消闪灯鸣笛", CMD_CANCEL_FLASH, None),
+    ("refresh_status", "刷新车况", CMD_DIAGNOSTICS, "refresh"),
+    ("get_location", "获取车辆位置", CMD_LOCATION, "location"),
 ]
 
 
@@ -32,9 +38,10 @@ async def async_setup_entry(
     data = hass.data[DOMAIN][entry.entry_id]
     api: OnStarApi = data["api"]
     vehicle = data.get("vehicle")
+    coordinator = data.get("coordinator")
     async_add_entities(
-        OnStarButton(hass, api, entry, vehicle, key, name, cmd)
-        for key, name, cmd in BUTTONS
+        OnStarButton(hass, api, entry, vehicle, coordinator, key, name, cmd, action)
+        for key, name, cmd, action in BUTTONS
     )
 
 
@@ -42,10 +49,14 @@ class OnStarButton(ButtonEntity):
     _attr_has_entity_name = True
 
     def __init__(self, hass: HomeAssistant, api: OnStarApi, entry: ConfigEntry,
-                 vehicle: dict | None, key: str, name: str, cmd: str) -> None:
+                 vehicle: dict | None, coordinator, key: str, name: str,
+                 cmd: str, action: str | None = None) -> None:
         self.hass = hass
         self._api = api
+        self._entry_id = entry.entry_id
+        self._coordinator = coordinator
         self._cmd = cmd
+        self._action = action
         self._attr_name = name
         self._attr_unique_id = f"{entry.data['vin']}_{key}"
         self._attr_device_info = build_device_info(entry.data["vin"], vehicle)
@@ -53,11 +64,41 @@ class OnStarButton(ButtonEntity):
     async def async_press(self) -> None:
         _LOGGER.debug("按下 %s -> %s", self.name, self._cmd)
         try:
-            await self._api.async_run(self._cmd)
+            res = await self._api.async_run(self._cmd)
         except OnStarError as err:
             self._report(ok=False, res=self._api.last_result or {})
             raise HomeAssistantError(f"安吉星「{self.name}」失败：{err}") from err
+
+        if self._action == "refresh":
+            await self._apply_status(res)
+        elif self._action == "location":
+            if not await self._apply_location(res):
+                self._report(ok=False, res={
+                    "status": "failed", "message": "未返回位置数据"})
+                raise HomeAssistantError("安吉星未返回车辆位置（车辆可能在地库/无信号）")
+
         self._report(ok=True, res=self._api.last_result or {})
+
+    # ---------- 后处理 ----------
+    async def _apply_status(self, res: dict) -> None:
+        """把 diagnostics 指令返回的车况直接灌进 coordinator。"""
+        parsed = OnStarApi.parse_diagnostics(res)
+        has_data = any(k for k in parsed if k != "_meta")
+        if has_data and self._coordinator is not None:
+            self._coordinator.async_set_updated_data(parsed)
+        elif self._coordinator is not None:
+            # 指令成功但没带 body → 退回读 lastDiagnostics
+            await self._coordinator.async_request_refresh()
+
+    async def _apply_location(self, res: dict) -> bool:
+        info = OnStarApi.parse_location(res)
+        if not info:
+            return False
+        updater = (self.hass.data.get(DOMAIN, {})
+                   .get(self._entry_id, {}).get("location_updater"))
+        if updater is not None:
+            await updater(info)
+        return True
 
     def _report(self, ok: bool, res: dict) -> None:
         self.hass.bus.async_fire(EVENT_COMMAND, {

@@ -3,18 +3,20 @@
     "step": {
       "user": {
         "title": "安吉星 (OnStar China)",
-        "description": "需要从安吉星 **微信小程序** 抓一次登录请求（安吉星不允许微信外直接用账号密码登录）。\n\n**如何获取：**\n1. 手机/电脑用抓包工具（Reqable、Charles、Stream 等）抓小程序请求\n2. 打开小程序 → 我的 → 退出登录 → 重新登录（微信一键登录）\n3. 在抓包里找 `oauth/wechatRegisterAndLogIn` 这条请求，取出：\n\n• **用户 ID**：`idpUserId`，形如 `LADPA017243106`\n• **perm_token**：登录响应里的 `perm_token`（256 位长串）\n• **车架号 VIN**：17 位，见行驶证\n\n**服务密码（选填）**：锁车 / 解锁 / 远程启动 / 闪灯鸣笛属于「写操作」，安吉星要求校验服务密码（就是你平时在 App 里做车控时输入的那个密码）。留空也能用，但只有车况只读功能可用。",
+        "description": "需要从安吉星 **微信小程序** 抓一次登录请求（安吉星不允许微信外直接用账号密码登录）。\n\n**如何获取：**\n1. 手机/电脑用抓包工具（Reqable、Charles、Stream 等）抓小程序请求\n2. 打开小程序 → 我的 → 退出登录 → 重新登录（微信一键登录）\n3. 在抓包里找 `oauth/wechatRegisterAndLogIn` 这条请求，取出：\n\n• **用户 ID**：`idpUserId`，形如 `LADPA017243106`\n• **perm_token**：登录响应里的 `perm_token`（256 位长串）\n• **车架号 VIN**：17 位，见行驶证\n\n**服务密码（选填）**：锁车 / 解锁 / 远程启动 / 闪灯鸣笛属于「写操作」，安吉星要求校验服务密码（就是你平时在 App 里做车控时输入的那个密码）。车辆位置查询也需要服务密码。留空也能用，但只有车况只读功能可用。",
         "data": {
           "username": "用户 ID (idpUserId)",
           "perm_token": "perm_token",
           "vin": "车架号 VIN",
-          "pin": "服务密码（选填）"
+          "pin": "服务密码（选填）",
+          "geocode": "逆地理编码（选填）"
         },
         "data_description": {
           "username": "抓包里 oauth/wechatRegisterAndLogIn 请求的 idpUserId 字段",
           "perm_token": "同一条登录响应里的 perm_token，256 位、可长期免登录刷新",
           "vin": "17 位车架号，行驶证上有",
-          "pin": "车控写操作需要；只读车况用不到，留空即可"
+          "pin": "车控写操作需要；只读车况用不到，留空即可",
+          "geocode": "开启后，获取车辆位置时会把坐标发给 OpenStreetMap 换成中文地址（涉及位置隐私，默认关闭）"
         }
       },
       "reconfigure": {
@@ -24,7 +26,8 @@
           "username": "用户 ID (idpUserId)",
           "perm_token": "perm_token",
           "vin": "车架号 VIN",
-          "pin": "服务密码（选填）"
+          "pin": "服务密码（选填）",
+          "geocode": "逆地理编码（选填）"
         }
       },
       "reauth_confirm": {

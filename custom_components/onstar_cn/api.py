@@ -294,3 +294,30 @@ class OnStarApi:
             "requested": (res or {}).get("requestTime"),
         }
         return out
+
+    # ---------- 车辆位置 ----------
+    @staticmethod
+    def parse_location(res: dict) -> dict:
+        """从 location 指令结果里取坐标。
+
+        结构：commandResponse.body.location = {"lat": .., "long": ..}
+        返回 {"lat","lon","updated","raw"}；无数据返回 {}。
+        """
+        body = (res or {}).get("body") or {}
+        loc = body.get("location") or {}
+        lat, lon = loc.get("lat"), loc.get("long")
+        if lat is None or lon is None:
+            return {}
+        try:
+            lat = float(lat)
+            lon = float(lon)
+        except (TypeError, ValueError):
+            return {}
+        if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+            return {}
+        return {
+            "lat": lat,
+            "lon": lon,
+            "updated": (res or {}).get("completionTime"),
+            "raw": loc,
+        }
