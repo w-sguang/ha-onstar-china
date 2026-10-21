@@ -1,13 +1,20 @@
 """安吉星(中国) 集成入口。"""
 from __future__ import annotations
 
+import asyncio
 import logging
 
-from homeassistant.config_entries import ConfigEntry, ConfigEntryAuthFailed
+import aiohttp
+
+from homeassistant.config_entries import (
+    ConfigEntry,
+    ConfigEntryAuthFailed,
+    ConfigEntryNotReady,
+)
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-from .api import OnStarApi, OnStarAuthError
+from .api import OnStarApi, OnStarAuthError, OnStarError
 from .const import CONF_PERM_TOKEN, CONF_PIN, CONF_USERNAME, CONF_VIN, DOMAIN
 from .coordinator import OnStarCoordinator
 
@@ -30,6 +37,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         await api.async_refresh()
     except OnStarAuthError as err:
         raise ConfigEntryAuthFailed(str(err)) from err
+    except (aiohttp.ClientError, asyncio.TimeoutError, OnStarError) as err:
+        # 重启后网络还没起来、服务端返回非 JSON 等都属于临时故障，
+        # 交给 HA 自动重试，而不是让配置条目直接变成 setup error。
+        raise ConfigEntryNotReady(f"暂时无法连接安吉星: {err}") from err
 
     # 车辆品牌/车型/年款（非关键，失败也不影响集成）
     vehicle: dict = {}

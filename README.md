@@ -16,7 +16,7 @@
 
 | 实体 | 类型 | 说明 |
 |---|---|---|
-| **车门锁** | `lock` | 🔒 上锁 / 🔓 解锁 |
+| **上锁车门 / 解锁车门** | `button` | 🔒 下发上锁 / 🔓 下发解锁指令 |
 | **远程启动** | `button` | 远程启动发动机 |
 | **取消启动** | `button` | 取消远程启动 |
 | **闪灯鸣笛** | `button` | 地库寻车 |
@@ -108,6 +108,9 @@
 
 ### 自动化：到家自动锁车
 
+> 集成没有 `lock` 实体（安吉星不提供锁止状态，见下方 FAQ），所以直接按 **上锁车门** 按钮。
+> 实体 ID 请以你自己的 HA 为准（开发者工具 → 实体，搜「上锁车门」）。
+
 ```yaml
 automation:
   - alias: 到家自动锁车
@@ -115,15 +118,13 @@ automation:
       - trigger: state
         entity_id: person.me
         to: home
-    conditions:
-      - condition: state
-        entity_id: lock.an_ji_xing_094753_che_men_suo
-        state: unlocked
     actions:
-      - action: lock.lock
+      - action: button.press
         target:
-          entity_id: lock.an_ji_xing_094753_che_men_suo
+          entity_id: button.an_ji_xing_094753_shang_suo_che_men
 ```
+
+是否锁成功，看 **最后指令结果** 传感器或 `onstar_cn_command` 事件（下面有示例）。
 
 ### 自动化：胎压异常提醒
 

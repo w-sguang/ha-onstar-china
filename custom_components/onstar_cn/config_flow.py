@@ -77,6 +77,7 @@ class OnStarConfigFlow(ConfigFlow, domain=DOMAIN):
                         CONF_PERM_TOKEN: user_input[CONF_PERM_TOKEN].strip(),
                         CONF_VIN: vin,
                         CONF_PIN: pin,
+                        CONF_GEOCODE: bool(user_input.get(CONF_GEOCODE, False)),
                     },
                 )
 

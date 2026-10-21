@@ -150,7 +150,10 @@ class OnStarApi:
             raise OnStarAuthError(
                 f"token 刷新失败: {biz.get('subStatusCode') or biz.get('statusCode')} "
                 f"{biz.get('message')}")
-        inner = biz["data"]
+        inner = biz.get("data")
+        if not isinstance(inner, dict) or not inner.get("access_token"):
+            # bizData/data 缺失通常是服务端临时异常或网络中断，属临时故障。
+            raise OnStarError("token 刷新响应缺少 bizData/data")
         self.access_token = inner["access_token"]
         # 若服务端轮换 perm_token，则保存新的（防御性）
         if inner.get("perm_token"):
