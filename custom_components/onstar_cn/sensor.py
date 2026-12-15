@@ -12,6 +12,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
+from .freshness import snapshot_time
 from .const import DOMAIN, EVENT_COMMAND
 from .entity import build_device_info, vehicle_display
 
@@ -58,6 +59,7 @@ async def async_setup_entry(
         OnStarSensor(coordinator, entry, vehicle, *spec) for spec in SENSORS
     )
     async_add_entities([
+        OnStarSnapshotTime(coordinator, entry, vehicle),
         OnStarVehicleInfo(entry, vehicle),
         OnStarLastCommand(hass, entry, vehicle),
     ])
@@ -99,6 +101,21 @@ class OnStarSensor(CoordinatorEntity, SensorEntity):
         if meta.get("updated"):
             attrs["数据时间"] = meta["updated"]
         return attrs
+
+
+class OnStarSnapshotTime(CoordinatorEntity, SensorEntity):
+    _attr_has_entity_name = True
+    _attr_name = "车况上报时间"
+    _attr_device_class = SensorDeviceClass.TIMESTAMP
+
+    def __init__(self, coordinator, entry, vehicle):
+        super().__init__(coordinator)
+        self._attr_unique_id = f"{entry.data['vin']}_snapshot_time"
+        self._attr_device_info = build_device_info(entry.data["vin"], vehicle)
+
+    @property
+    def native_value(self):
+        return snapshot_time(self.coordinator.data)
 
 
 class OnStarVehicleInfo(SensorEntity):
@@ -151,6 +168,7 @@ class OnStarLastCommand(SensorEntity):
         self.hass = hass
         self._attr_unique_id = f"{entry.data['vin']}_last_command"
         self._attr_device_info = build_device_info(entry.data["vin"], vehicle)
+        self._entry_id = entry.entry_id
         self._state = "无"
         self._attrs: dict = {}
 
@@ -163,8 +181,12 @@ class OnStarLastCommand(SensorEntity):
         # 注意：必须是协程。HA 会把同步监听回调放到执行器线程里跑，
         # 那里调 async_write_ha_state 会变成空操作（状态不更新）。
         d = event.data
+        if d.get("entry_id") != self._entry_id:
+            return
         ok = d.get("success")
         self._state = "成功" if ok else "失败"
+        if d.get("status") in {"timeout", "unknown"}:
+            self._state = "结果未知"
         self._attrs = {
             "指令": d.get("name"),
             "状态": d.get("status"),

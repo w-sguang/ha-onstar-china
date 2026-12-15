@@ -44,8 +44,24 @@
       "cannot_connect": "无法连接到安吉星服务器"
     },
     "abort": {
+      "wrong_vehicle": "不能更改已绑定车辆的 VIN，请为其他车辆新增配置。",
       "already_configured": "该车辆已配置",
       "reauth_successful": "重新认证成功"
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "智能刷新车况",
+        "description": "两项默认关闭，可单独或同时开启。主动刷新可能唤醒车辆并消耗电瓶电量。自动请求会遵守最小间隔，手动刷新也会重新计时。",
+        "data": {
+          "daily_enabled": "每日定时刷新",
+          "daily_time": "HA 本地时间（HH:MM）",
+          "age_enabled": "数据过期时主动刷新",
+          "age_hours": "数据年龄阈值（1–720 小时）",
+          "min_hours": "自动刷新最小间隔（1–168 小时）"
+        }
+      }
     }
   }
 }

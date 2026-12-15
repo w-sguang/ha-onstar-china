@@ -11,10 +11,10 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import datetime as _dt
 import json
 import logging
 import time
+from collections.abc import Callable
 
 import aiohttp
 from cryptography.hazmat.primitives import padding
@@ -26,6 +26,8 @@ from .const import (
     CLIENT_INFO,
     CLIENT_VERSION,
     CMDS_NEED_PIN,
+    CMD_CANCEL_START,
+    CMD_CANCEL_FLASH,
     PIN_TTL,
     TOKEN_MARGIN,
 )
@@ -35,6 +37,20 @@ _LOGGER = logging.getLogger(__name__)
 
 class OnStarError(Exception):
     """安吉星接口错误。"""
+
+
+class RateLimited(OnStarError):
+    """Cloud requested fewer requests."""
+
+
+class EmptyDiagnostics(OnStarError):
+    """No usable diagnostics in a response."""
+
+
+class CommandError(OnStarError):
+    def __init__(self, status: str, message: str) -> None:
+        super().__init__(message)
+        self.status = status
 
 
 class OnStarAuthError(OnStarError):
@@ -56,7 +72,12 @@ def encrypt_body(plaintext: str) -> str:
 
 class OnStarApi:
     def __init__(self, session: aiohttp.ClientSession, username: str,
-                 perm_token: str, vin: str, pin: str | None = None) -> None:
+                 perm_token: str, vin: str, pin: str | None = None,
+                 on_rotate: Callable[[str, str], None] | None = None) -> None:
+        self._on_rotate = on_rotate
+        self._refresh_lock = asyncio.Lock()
+        self.command_lock = asyncio.Lock()
+        self.control_ready_at = 0.0
         self._session = session
         self.username = username
         self.perm_token = perm_token
@@ -65,8 +86,7 @@ class OnStarApi:
         self.access_token: str | None = None
         self.expires_at: float = 0.0
         self.expires_in: int = 0
-        # 最近一次指令结果: {"cmd","status","message","time"}
-        self.last_result: dict | None = None
+        self.cancel_locks = {cmd: asyncio.Lock() for cmd in (CMD_CANCEL_START, CMD_CANCEL_FLASH)}
         # PIN 校验会话
         self._pin_verified_at: float = 0.0
         self._cookies: dict[str, str] = {}
@@ -93,11 +113,23 @@ class OnStarApi:
             # 服务端的会话 cookie 必须留存，写指令时回传
             for k, v in resp.cookies.items():
                 self._cookies[k] = v.value
+            if resp.status == 401:
+                if not auth:
+                    raise OnStarAuthError("登录凭据失效，请重新认证")
+                self.access_token = None
+                raise OnStarError("会话过期，下次请求时刷新")
+            if resp.status == 429:
+                raise RateLimited("请求受限")
+            if resp.status >= 500:
+                raise OnStarError(f"服务暂不可用 ({resp.status})")
             text = await resp.text()
             try:
-                return json.loads(text)
+                result = json.loads(text)
+                if not isinstance(result, dict):
+                    raise OnStarError("响应格式异常")
+                return result
             except ValueError as err:
-                raise OnStarError(f"非 JSON 响应 ({resp.status}): {text[:200]}") from err
+                raise OnStarError(f"非 JSON 响应 ({resp.status})") from err
 
     async def _get(self, path: str, extra: dict | None = None,
                    auth: bool = True) -> dict:
@@ -117,11 +149,23 @@ class OnStarApi:
         ) as resp:
             for k, v in resp.cookies.items():
                 self._cookies[k] = v.value
+            if resp.status == 401:
+                if not auth:
+                    raise OnStarAuthError("登录凭据失效，请重新认证")
+                self.access_token = None
+                raise OnStarError("会话过期，下次请求时刷新")
+            if resp.status == 429:
+                raise RateLimited("请求受限")
+            if resp.status >= 500:
+                raise OnStarError(f"服务暂不可用 ({resp.status})")
             text = await resp.text()
             try:
-                return json.loads(text)
+                result = json.loads(text)
+                if not isinstance(result, dict):
+                    raise OnStarError("响应格式异常")
+                return result
             except ValueError as err:
-                raise OnStarError(f"非 JSON 响应 ({resp.status}): {text[:200]}") from err
+                raise OnStarError(f"非 JSON 响应 ({resp.status})") from err
 
     # ---------- 车辆信息（品牌/车型/年款） ----------
     async def async_vehicle_info(self) -> dict:
@@ -132,7 +176,10 @@ class OnStarApi:
         await self.async_ensure_token()
         d = await self._get(f"/sos/mobileaggr/v1/user/{self.username}/suite")
         suite = d.get("currentSuite") or {}
-        return suite.get("vehicle") or {}
+        vehicle = suite.get("vehicle") or {}
+        if vehicle.get("vin") and vehicle["vin"].upper() != self.vin.upper():
+            return {}
+        return vehicle
 
     # ---------- token ----------
     async def async_refresh(self) -> None:
@@ -141,30 +188,33 @@ class OnStarApi:
             {"permToken": self.perm_token, "username": self.username},
             auth=False,
         )
-        if d.get("bizCode") != "E0000":
-            raise OnStarAuthError(
-                f"token 刷新失败: {d.get('bizCode')} {d.get('bizMsg')}")
         biz = d.get("bizData") or {}
-        if str(biz.get("statusCode")) not in ("200", "None") and biz.get("message"):
-            # 例如 C401_1 Invalid Refresh Token
-            raise OnStarAuthError(
-                f"token 刷新失败: {biz.get('subStatusCode') or biz.get('statusCode')} "
-                f"{biz.get('message')}")
+        if not isinstance(biz, dict):
+            raise OnStarError("令牌响应格式异常")
+        codes = {str(d.get("bizCode")), str(biz.get("statusCode")),
+                 str(biz.get("subStatusCode"))}
+        if codes & {"401", "C401_1"}:
+            raise OnStarAuthError("登录凭据失效，请重新认证")
+        if d.get("bizCode") != "E0000" or str(biz.get("statusCode")) not in ("200", "None"):
+            raise OnStarError("暂时无法刷新令牌")
         inner = biz.get("data")
         if not isinstance(inner, dict) or not inner.get("access_token"):
             # bizData/data 缺失通常是服务端临时异常或网络中断，属临时故障。
             raise OnStarError("token 刷新响应缺少 bizData/data")
         self.access_token = inner["access_token"]
         # 若服务端轮换 perm_token，则保存新的（防御性）
-        if inner.get("perm_token"):
+        if inner.get("perm_token") and inner["perm_token"] != self.perm_token:
+            if self._on_rotate:
+                self._on_rotate(self.perm_token, inner["perm_token"])
             self.perm_token = inner["perm_token"]
         self.expires_in = int(inner.get("expires_in", 1800000)) // 1000
         self.expires_at = time.time() + self.expires_in
         _LOGGER.debug("onstar token 刷新成功, 有效期 %ss", self.expires_in)
 
     async def async_ensure_token(self) -> None:
-        if not self.access_token or time.time() > self.expires_at - TOKEN_MARGIN:
-            await self.async_refresh()
+        async with self._refresh_lock:
+            if not self.access_token or time.time() > self.expires_at - TOKEN_MARGIN:
+                await self.async_refresh()
 
     # ---------- 服务密码(PIN) ----------
     @property
@@ -185,7 +235,7 @@ class OnStarApi:
         )
         if d.get("bizCode") != "E0000":
             raise OnStarPinError(
-                f"服务密码校验失败：{d.get('bizMsg') or d.get('bizCode')}（请确认配置里的服务密码是否正确）")
+                f"服务密码校验失败：{d.get('bizCode')}（请确认配置里的服务密码是否正确）")
         self._pin_verified_at = time.time()
 
     def _pin_fresh(self) -> bool:
@@ -194,6 +244,8 @@ class OnStarApi:
 
     # ---------- 远程指令 ----------
     async def async_control(self, cmd: str) -> str:
+        if cmd not in self.cancel_locks and time.monotonic() < self.control_ready_at:
+            raise CommandError("blocked", "HA 启动保护期间已拦截指令，请稍后核实状态")
         await self.async_ensure_token()
         need_pin = cmd in CMDS_NEED_PIN
         last_msg = ""
@@ -207,8 +259,11 @@ class OnStarApi:
             )
             code = d.get("bizCode")
             if code == "E0000":
-                return d["data"]["requestId"]
-            last_msg = f"{code} {d.get('bizMsg')}"
+                request_id = (d.get("data") or {}).get("requestId")
+                if not request_id:
+                    raise OnStarError("未返回指令编号，请核实车辆状态")
+                return request_id
+            last_msg = str(code)
             # E7011 = 需验证 PIN：重新校验一次后再试（最多重试一次）
             if need_pin and code == "E7011" and attempt == 1:
                 _LOGGER.debug("收到 E7011，重新校验服务密码后重试")
@@ -217,8 +272,8 @@ class OnStarApi:
             if code == "E7011":
                 raise OnStarPinError(
                     f"指令被拒绝（{last_msg}）：服务密码校验未通过，请在集成配置里检查服务密码。")
-            raise OnStarError(f"指令 {cmd} 失败: {last_msg}")
-        raise OnStarError(f"指令 {cmd} 失败: {last_msg}")
+            raise CommandError("failed", "服务端拒绝指令")
+        raise CommandError("failed", "服务端拒绝指令")
 
     async def async_result(self, request_id: str) -> dict:
         await self.async_ensure_token()
@@ -230,40 +285,26 @@ class OnStarApi:
         return (d.get("data") or {}).get("commandResponse") or {}
 
     async def async_run(self, cmd: str, timeout: int = 120, interval: int = 3) -> dict:
-        """下发指令并轮询结果。结果写入 self.last_result。"""
-        try:
-            rid = await self.async_control(cmd)
-        except OnStarError as err:
-            self.last_result = {
-                "cmd": cmd, "status": "failed", "message": str(err),
-                "time": _dt.datetime.now().isoformat(timespec="seconds"),
-            }
-            raise
-        deadline = time.time() + timeout
-        last: dict = {}
-        while time.time() < deadline:
-            res = await self.async_result(rid)
-            if res:
-                last = res
-                status = (res.get("status") or "").lower()
-                if status and status not in ("inprogress", "in_progress",
-                                             "pending", "request_success"):
-                    self.last_result = {
-                        "cmd": cmd,
-                        "status": res.get("status"),
-                        "message": res.get("errorMessage") or res.get("message") or "",
-                        "time": _dt.datetime.now().isoformat(timespec="seconds"),
-                    }
-                    return res
-            await asyncio.sleep(interval)
-        last = last or {"status": "timeout"}
-        self.last_result = {
-            "cmd": cmd, "status": last.get("status", "timeout"),
-            "message": "等待结果超时", "time": _dt.datetime.now().isoformat(timespec="seconds"),
-        }
-        return last
+        """只在云端明确返回成功时交付本次结果。"""
+        rid = await self.async_control(cmd)
+        deadline = time.monotonic() + timeout
+        while (remaining := deadline - time.monotonic()) > 0:
+            try:
+                res = await asyncio.wait_for(self.async_result(rid), remaining)
+            except asyncio.TimeoutError:
+                break
+            status = str(res.get("status") or "").strip().lower()
+            if status in {"success", "succeeded"}:
+                return res
+            if status == "timeout":
+                raise CommandError("timeout", "云端等待超时，请核实车辆状态")
+            if status in {"failed", "failure", "rejected", "canceled", "cancelled", "error"}:
+                raise CommandError(status, "车辆指令执行失败")
+            if status not in {"", "inprogress", "in_progress", "pending", "request_success"}:
+                raise CommandError("unknown", "无法确认执行结果，请核实车辆状态")
+            await asyncio.sleep(min(interval, max(0, deadline - time.monotonic())))
+        raise CommandError("timeout", "等待结果超时，请核实车辆状态")
 
-    # ---------- 只读车况 ----------
     async def async_diagnostics(self) -> dict:
         await self.async_ensure_token()
         d = await self._post(

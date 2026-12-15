@@ -112,7 +112,7 @@ class OnStarTracker(TrackerEntity, RestoreEntity):
         if self._geocode:
             self._address = await self._reverse_geocode(lat, lon)
         self.async_write_ha_state()
-        _LOGGER.debug("车辆位置已更新: %s,%s (原始 %s,%s)", lat, lon, raw_lat, raw_lon)
+        _LOGGER.debug("车辆位置已更新")
 
     async def _reverse_geocode(self, lat: float, lon: float) -> str | None:
         """尽力把坐标换成地址；失败就返回 None（不影响定位）。"""
@@ -130,5 +130,5 @@ class OnStarTracker(TrackerEntity, RestoreEntity):
                 j = await resp.json(content_type=None)
                 return j.get("display_name")
         except Exception as err:  # noqa: BLE001
-            _LOGGER.debug("逆地理编码失败（忽略）: %s", err)
+            _LOGGER.debug("逆地理编码失败（忽略）: %s", type(err).__name__)
             return None

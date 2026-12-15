@@ -5,7 +5,10 @@ from typing import Any
 
 import voluptuous as vol
 
-from homeassistant.config_entries import ConfigFlow, ConfigFlowResult
+from homeassistant.config_entries import ConfigFlow, ConfigFlowResult, OptionsFlow
+from homeassistant.core import callback
+
+from .smart_refresh import DEFAULTS
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import OnStarApi, OnStarAuthError, OnStarError, OnStarPinError
@@ -28,6 +31,11 @@ STEP_TOKEN_SCHEMA = vol.Schema({vol.Required(CONF_PERM_TOKEN): str})
 class OnStarConfigFlow(ConfigFlow, domain=DOMAIN):
     VERSION = 1
 
+    @staticmethod
+    @callback
+    def async_get_options_flow(config_entry):
+        return SmartRefreshOptions()
+
     async def _check(self, username: str, perm_token: str, vin: str,
                      pin: str = "") -> str | None:
         """校验凭据；返回错误 key 或 None。"""
@@ -40,7 +48,7 @@ class OnStarConfigFlow(ConfigFlow, domain=DOMAIN):
         except OnStarAuthError:
             return "invalid_auth"
         except OnStarError:
-            return "invalid_auth"
+            return "cannot_connect"
         except Exception:  # noqa: BLE001
             return "cannot_connect"
         # 填了服务密码就顺手校验一下，避免装好了才发现写操作不能用
@@ -51,6 +59,7 @@ class OnStarConfigFlow(ConfigFlow, domain=DOMAIN):
                 return "invalid_pin"
             except Exception:  # noqa: BLE001
                 return "cannot_connect"
+        self._validated_token = api.perm_token
         return None
 
     # ---------- 首次配置 ----------
@@ -74,7 +83,7 @@ class OnStarConfigFlow(ConfigFlow, domain=DOMAIN):
                     title=f"安吉星 {vin[-6:]}",
                     data={
                         CONF_USERNAME: username,
-                        CONF_PERM_TOKEN: user_input[CONF_PERM_TOKEN].strip(),
+                        CONF_PERM_TOKEN: self._validated_token,
                         CONF_VIN: vin,
                         CONF_PIN: pin,
                         CONF_GEOCODE: bool(user_input.get(CONF_GEOCODE, False)),
@@ -94,6 +103,8 @@ class OnStarConfigFlow(ConfigFlow, domain=DOMAIN):
         if user_input is not None:
             username = user_input[CONF_USERNAME].strip()
             vin = user_input[CONF_VIN].strip().upper()
+            if vin != entry.data[CONF_VIN]:
+                return self.async_abort(reason="wrong_vehicle")
             pin = (user_input.get(CONF_PIN) or "").strip()
             err = await self._check(username, user_input[CONF_PERM_TOKEN].strip(),
                                     vin, pin)
@@ -104,7 +115,7 @@ class OnStarConfigFlow(ConfigFlow, domain=DOMAIN):
                     entry,
                     data_updates={
                         CONF_USERNAME: username,
-                        CONF_PERM_TOKEN: user_input[CONF_PERM_TOKEN].strip(),
+                        CONF_PERM_TOKEN: self._validated_token,
                         CONF_VIN: vin,
                         CONF_PIN: pin,
                         CONF_GEOCODE: bool(user_input.get(CONF_GEOCODE, False)),
@@ -146,7 +157,7 @@ class OnStarConfigFlow(ConfigFlow, domain=DOMAIN):
             else:
                 return self.async_update_reload_and_abort(
                     entry,
-                    data_updates={CONF_PERM_TOKEN: user_input[CONF_PERM_TOKEN].strip()},
+                    data_updates={CONF_PERM_TOKEN: self._validated_token},
                 )
         return self.async_show_form(
             step_id="reauth_confirm",
@@ -154,3 +165,21 @@ class OnStarConfigFlow(ConfigFlow, domain=DOMAIN):
             errors=errors,
             description_placeholders={"vin": entry.data[CONF_VIN]},
         )
+
+
+class SmartRefreshOptions(OptionsFlow):
+    async def async_step_init(self, user_input=None):
+        if user_input is not None:
+            return self.async_create_entry(title="", data=user_input)
+        values = {**DEFAULTS, **self.config_entry.options}
+        schema = vol.Schema({
+            vol.Required("daily_enabled", default=values["daily_enabled"]): bool,
+            vol.Required("daily_time", default=values["daily_time"]):
+                vol.All(str, vol.Match(r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")),
+            vol.Required("age_enabled", default=values["age_enabled"]): bool,
+            vol.Required("age_hours", default=values["age_hours"]):
+                vol.All(vol.Coerce(int), vol.Range(min=1, max=720)),
+            vol.Required("min_hours", default=values["min_hours"]):
+                vol.All(vol.Coerce(int), vol.Range(min=1, max=168)),
+        })
+        return self.async_show_form(step_id="init", data_schema=schema)

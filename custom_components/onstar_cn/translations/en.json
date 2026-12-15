@@ -44,8 +44,24 @@
       "cannot_connect": "Cannot reach the OnStar server"
     },
     "abort": {
+      "wrong_vehicle": "Add another vehicle as a new entry.",
       "already_configured": "This vehicle is already configured",
       "reauth_successful": "Re-authentication successful"
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Smart refresh",
+        "description": "Both modes are off by default. May wake the vehicle and drain its battery. Manual refresh resets the automatic cooldown.",
+        "data": {
+          "daily_enabled": "Daily refresh",
+          "daily_time": "Local time (HH:MM)",
+          "age_enabled": "Refresh stale data",
+          "age_hours": "Age threshold in hours (1–720)",
+          "min_hours": "Minimum interval in hours (1–168)"
+        }
+      }
     }
   }
 }
