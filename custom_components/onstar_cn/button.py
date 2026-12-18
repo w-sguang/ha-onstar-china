@@ -141,7 +141,9 @@ class OnStarButton(ButtonEntity):
         parsed = OnStarApi.parse_diagnostics(res)
         has_data = any(k for k in parsed if k != "_meta")
         if has_data and self._coordinator is not None:
-            self._coordinator.async_set_updated_data(self._coordinator.prefer_recent(parsed))
+            self._coordinator.async_set_updated_data(
+                await self._coordinator.async_prefer_recent(parsed)
+            )
         elif self._coordinator is not None:
             # 指令成功但没带 body → 退回读 lastDiagnostics
             await self._coordinator.async_request_refresh()

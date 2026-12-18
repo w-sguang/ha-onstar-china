@@ -9,7 +9,8 @@ modules = {key: Mock() for key in (
     "aiohttp", "cryptography.hazmat.primitives", "cryptography.hazmat.primitives.ciphers",
     "homeassistant.config_entries", "homeassistant.core", "homeassistant.const",
     "homeassistant.helpers.aiohttp_client", "homeassistant.helpers.entity_platform",
-    "homeassistant.helpers.update_coordinator", "homeassistant.components",
+    "homeassistant.helpers.update_coordinator", "homeassistant.helpers.storage",
+    "homeassistant.components",
     "homeassistant.components.binary_sensor", "homeassistant.components.button",
     "homeassistant.components.sensor", "homeassistant.exceptions",
 )}
@@ -278,3 +279,33 @@ class IntegrationTest(unittest.IsolatedAsyncioTestCase):
         self.assertIs(c.prefer_recent({"_meta":{"updated":"2026-10-01T12:00:00.000Z"}}), c.data)
         newer = {"_meta":{"updated":"2026-12-16T00:00:00Z"}}
         self.assertIs(c.prefer_recent(newer), newer)
+
+    async def test_adopted_snapshot_survives_restart(self):
+        c = object.__new__(OnStarCoordinator)
+        c.data = None
+        c._snapshot_loaded = True
+        c._snapshot_store = None
+        c._adopted_snapshot = snapshot_time({"_meta":{"updated":"2026-12-15T12:00:00.000Z"}})
+        stale = {"_meta":{"updated":"2026-12-14T12:00:00.000Z"}}
+        self.assertIs(await c.async_prefer_recent(stale), stale)
+        self.assertEqual(c._adopted_snapshot, snapshot_time({"_meta":{"updated":"2026-12-15T12:00:00.000Z"}}))
+        newer = {"_meta":{"updated":"2026-12-16T00:00:00Z"}}
+        self.assertIs(await c.async_prefer_recent(newer), newer)
+        self.assertEqual(c._adopted_snapshot, snapshot_time(newer))
+        c.data = newer
+        self.assertIs(await c.async_prefer_recent(stale), newer)
+
+    async def test_adopted_snapshot_store_roundtrip(self):
+        store = SimpleNamespace(
+            async_load=AsyncMock(return_value={"updated":"2026-12-15T12:00:00+00:00"}),
+            async_save=AsyncMock(),
+        )
+        c = object.__new__(OnStarCoordinator)
+        c.data = None
+        c._snapshot_loaded = False
+        c._snapshot_store = store
+        c._adopted_snapshot = None
+        newer = {"_meta":{"updated":"2026-12-16T00:00:00Z"}}
+        await c.async_prefer_recent(newer)
+        store.async_load.assert_awaited_once()
+        store.async_save.assert_awaited_once_with({"updated":"2026-12-16T00:00:00+00:00"})
