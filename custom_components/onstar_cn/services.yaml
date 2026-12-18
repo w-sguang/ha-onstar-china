@@ -1,0 +1,16 @@
+get_trip_track:
+  name: 获取行程轨迹
+  description: 按需获取某趟行程的逐点轨迹（只读，返回 trip_id 与 points）。
+  fields:
+    trip_id:
+      name: 行程 ID
+      description: 取自「今日行程次数」实体属性「近期行程」中的 行程ID
+      required: true
+      selector:
+        text:
+    entry_id:
+      name: 配置条目 ID
+      description: 多车辆时可选，指定要查询的配置条目
+      required: false
+      selector:
+        text:
