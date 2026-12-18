@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 import logging
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from homeassistant.config_entries import ConfigEntry, ConfigEntryAuthFailed
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .api import EmptyDiagnostics, OnStarApi, OnStarAuthError, RateLimited
@@ -27,6 +28,13 @@ class OnStarCoordinator(DataUpdateCoordinator):
         )
         self.api = api
         self._failures = 0
+        self._snapshot_store = (
+            Store(hass, 1, f"{DOMAIN}.{entry.entry_id}.snapshot")
+            if entry is not None
+            else None
+        )
+        self._snapshot_loaded = False
+        self._adopted_snapshot: datetime | None = None
 
     async def _async_update_data(self) -> dict:
         try:
@@ -48,12 +56,55 @@ class OnStarCoordinator(DataUpdateCoordinator):
             ) from err
         self._failures = 0
         self.update_interval = timedelta(seconds=UPDATE_INTERVAL)
-        return self.prefer_recent(data)
+        return await self.async_prefer_recent(data)
 
     def prefer_recent(self, data):
         previous = getattr(self, "data", None)
-        old = snapshot_time(previous)
+        old = snapshot_time(previous) or getattr(self, "_adopted_snapshot", None)
         new = snapshot_time(data)
         if old and (not new or new < old):
-            return previous
+            return previous if previous is not None else data
         return data
+
+    async def async_prefer_recent(self, data: dict) -> dict:
+        """prefer_recent()，并把已采用的最新车况时间持久化，重启后也不倒退。"""
+        await self._async_load_adopted_snapshot()
+        result = self.prefer_recent(data)
+        if result is not data:
+            return result
+        stamp = snapshot_time(data)
+        adopted = getattr(self, "_adopted_snapshot", None)
+        if stamp is not None and (adopted is None or stamp >= adopted):
+            await self._async_save_adopted_snapshot(stamp)
+        return data
+
+    async def _async_load_adopted_snapshot(self) -> None:
+        if getattr(self, "_snapshot_loaded", False):
+            return
+        self._snapshot_loaded = True
+        store = getattr(self, "_snapshot_store", None)
+        if store is None:
+            return
+        try:
+            stored = await store.async_load()
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.warning("读取车况快照时间失败: %s", err)
+            return
+        raw = (stored or {}).get("updated")
+        if not isinstance(raw, str):
+            return
+        try:
+            self._adopted_snapshot = datetime.fromisoformat(raw)
+        except ValueError:
+            pass
+
+    async def _async_save_adopted_snapshot(self, stamp: datetime) -> None:
+        if getattr(self, "_adopted_snapshot", None) == stamp:
+            return
+        self._adopted_snapshot = stamp
+        store = getattr(self, "_snapshot_store", None)
+        if store is not None:
+            try:
+                await store.async_save({"updated": stamp.isoformat()})
+            except Exception as err:  # noqa: BLE001
+                _LOGGER.warning("保存车况快照时间失败: %s", err)
