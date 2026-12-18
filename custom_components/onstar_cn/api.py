@@ -11,9 +11,11 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import datetime as _dt
 import json
 import logging
 import time
+import urllib.parse
 from collections.abc import Callable
 
 import aiohttp
@@ -30,6 +32,7 @@ from .const import (
     CMD_CANCEL_FLASH,
     PIN_TTL,
     TOKEN_MARGIN,
+    TRAIL_BASE,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -364,4 +367,143 @@ class OnStarApi:
             "lon": lon,
             "updated": (res or {}).get("completionTime"),
             "raw": loc,
+        }
+
+    # ---------- 近期行程（trail 服务，走 www 的 mssos 网关） ----------
+    async def _trail_request(self, method: str, path: str,
+                             params: dict | None = None,
+                             body: dict | None = None):
+        await self.async_ensure_token()
+        url = TRAIL_BASE + path
+        if params:
+            url += "?" + urllib.parse.urlencode(params)
+        headers = {
+            "CLIENT-INFO": CLIENT_INFO,
+            "CLIENT-VERSION": CLIENT_VERSION,
+            "Authorization": "Bearer " + (self.access_token or ""),
+            "client-user-id": self.username,
+            "user-token": self.username,
+            "channel": "SOSWMP",
+        }
+        if body is not None:
+            headers["Content-Type"] = "application/json"
+        try:
+            async with self._session.request(
+                method, url, headers=headers,
+                data=json.dumps(body) if body is not None else None,
+                timeout=aiohttp.ClientTimeout(total=30),
+            ) as resp:
+                if resp.status == 429:
+                    raise RateLimited("请求受限")
+                if resp.status >= 500:
+                    raise OnStarError(f"服务暂不可用 ({resp.status})")
+                text = await resp.text()
+        except (aiohttp.ClientError, asyncio.TimeoutError) as err:
+            raise OnStarError(f"行程接口请求失败 ({type(err).__name__})") from err
+        try:
+            return json.loads(text)
+        except ValueError as err:
+            raise OnStarError(f"行程接口非 JSON 响应") from err
+
+    @staticmethod
+    def _trip_iso(raw) -> str:
+        """把 "2026-12-08:17:30:52" 转成带 +08:00 时区的 ISO 字符串。"""
+        text = str(raw or "").strip()
+        if not text:
+            return ""
+        try:
+            dt = _dt.datetime.strptime(text, "%Y-%m-%d:%H:%M:%S")
+        except ValueError:
+            return ""
+        return dt.replace(tzinfo=_dt.timezone(_dt.timedelta(hours=8))).isoformat()
+
+    async def async_trips(self, size: int = 20) -> list[dict]:
+        """近期行程列表（按时间倒序，规范化成统一字段）。"""
+        d = await self._trail_request(
+            "GET", "/sos/trail/v2/trip/home/show/mobile",
+            params={"pn": 1, "ps": int(size), "selectFlag": "false"},
+        )
+        if isinstance(d, dict) and d.get("bizCode") not in (None, "E0000"):
+            raise OnStarError(f"近期行程获取失败: {d.get('bizCode')} {d.get('bizMsg')}")
+        groups = ((d or {}).get("data") or {}).get("trips") or [] if isinstance(d, dict) else []
+        trips: list[dict] = []
+        for grp in groups:
+            for t in (grp or {}).get("list") or []:
+                start = self._trip_iso(t.get("firstRecordTimstm"))
+                if not start:
+                    continue
+                end = self._trip_iso(t.get("lastRecordTimstm")) or start
+                try:
+                    trip_time = float(t.get("tripTime") or 0)
+                except (TypeError, ValueError):
+                    trip_time = 0.0
+                try:
+                    distance = round(float(t.get("tripMileage") or 0), 2)
+                except (TypeError, ValueError):
+                    distance = 0.0
+                try:
+                    avg_speed = round(float(t.get("speedAverage") or 0), 1)
+                except (TypeError, ValueError):
+                    avg_speed = 0.0
+                try:
+                    max_speed = round(float(t.get("speedMaximum") or 0), 1)
+                except (TypeError, ValueError):
+                    max_speed = 0.0
+                trips.append({
+                    "tripID": t.get("tripID") or "",
+                    "date": t.get("formatFirstRecordTimstm") or start[:10],
+                    "start": start,
+                    "end": end,
+                    "startPOI": t.get("ignitionPOI") or "",
+                    "endPOI": t.get("parkPOI") or "",
+                    "startAddress": t.get("ignitionPOIAddress") or "",
+                    "endAddress": t.get("parkPOIAddress") or "",
+                    "distance": distance,
+                    "duration": round(trip_time / 60000.0, 1),
+                    "avgSpeed": avg_speed,
+                    "maxSpeed": max_speed,
+                    "hardAccel": int(t.get("haCounter") or 0),
+                    "hardBrake": int(t.get("hbCounter") or 0),
+                })
+        trips.sort(key=lambda x: x.get("start") or "", reverse=True)
+        return trips
+
+    async def async_trip_track(self, trip_id: str) -> list[dict]:
+        """单趟行程的轨迹点（原始结构：LATITUDE/LONGITUDE/CREATE_DATE/avgSpeed）。"""
+        if not trip_id:
+            return []
+        d = await self._trail_request(
+            "GET", "/sos/trail/v2/vehicles/trip/track",
+            params={"vin": self.vin, "tripId": trip_id},
+        )
+        if isinstance(d, dict) and d.get("bizCode") not in (None, "E0000"):
+            raise OnStarError(f"行程轨迹获取失败: {d.get('bizCode')} {d.get('bizMsg')}")
+        if isinstance(d, dict):
+            d = d.get("data") or []
+        return d if isinstance(d, list) else []
+
+    async def async_day_score(self, date_str: str = "") -> dict:
+        """最近一次驾驶行为评分（含等级 / 排名）。"""
+        d = await self._trail_request(
+            "POST", "/sos/trail/v2/drive/main/page/daily/behavior", body={},
+        )
+        if isinstance(d, dict) and d.get("bizCode") not in (None, "E0000"):
+            raise OnStarError(f"驾驶评分获取失败: {d.get('bizCode')} {d.get('bizMsg')}")
+        bs = ((d or {}).get("data") or {}).get("behaviorScore") or {} if isinstance(d, dict) else {}
+        if not bs or bs.get("score") is None:
+            return {}
+        day = ""
+        raw_day = bs.get("date")
+        if raw_day not in (None, ""):
+            try:
+                day = str(int(float(raw_day)))
+            except (TypeError, ValueError):
+                day = str(raw_day)
+        if len(day) == 8:
+            day = f"{day[0:4]}-{day[4:6]}-{day[6:8]}"
+        return {
+            "score": bs.get("score"),
+            "level": bs.get("level"),
+            "drvBhavRanking": bs.get("drvBhavRanking"),
+            "date": day,
         }

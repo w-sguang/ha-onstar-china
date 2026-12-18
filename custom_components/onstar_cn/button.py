@@ -137,11 +137,15 @@ class OnStarButton(ButtonEntity):
 
     # ---------- 后处理 ----------
     async def _apply_status(self, res: dict) -> None:
-        """把 diagnostics 指令返回的车况直接灌进 coordinator。"""
+        """把 diagnostics 指令返回的车况灌进 coordinator（保留行程等附加数据）。"""
         parsed = OnStarApi.parse_diagnostics(res)
         has_data = any(k for k in parsed if k != "_meta")
         if has_data and self._coordinator is not None:
-            self._coordinator.async_set_updated_data(self._coordinator.prefer_recent(parsed))
+            recent = self._coordinator.prefer_recent(parsed)
+            if recent is parsed:
+                # 只更新车况字段，保留行程等附加数据
+                self._coordinator.async_set_updated_data(
+                    {**(self._coordinator.data or {}), **parsed})
         elif self._coordinator is not None:
             # 指令成功但没带 body → 退回读 lastDiagnostics
             await self._coordinator.async_request_refresh()

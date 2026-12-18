@@ -6,14 +6,16 @@ import logging
 import time
 
 import aiohttp
+import voluptuous as vol
 
 from homeassistant.config_entries import (
     ConfigEntry,
     ConfigEntryAuthFailed,
     ConfigEntryNotReady,
 )
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse, callback
 from homeassistant.const import EVENT_HOMEASSISTANT_STARTED
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import OnStarApi, OnStarAuthError, OnStarError
@@ -23,6 +25,12 @@ from .coordinator import OnStarCoordinator
 _LOGGER = logging.getLogger(__name__)
 
 PLATFORMS = ["button", "sensor", "binary_sensor", "device_tracker"]
+
+SERVICE_GET_TRIP_TRACK = "get_trip_track"
+SERVICE_GET_TRIP_TRACK_SCHEMA = vol.Schema({
+    vol.Required("trip_id"): str,
+    vol.Optional("entry_id"): str,
+})
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -75,12 +83,44 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         "coordinator": coordinator,
         "vehicle": vehicle,
     }
+
+    async def _async_get_trip_track(call: ServiceCall) -> dict:
+        """按需返回某趟行程的逐点轨迹（只读，不触发车况刷新）。"""
+        trip_id = (call.data.get("trip_id") or "").strip()
+        wanted = call.data.get("entry_id")
+        coordinators = [
+            item["coordinator"]
+            for key, item in (hass.data.get(DOMAIN) or {}).items()
+            if "coordinator" in item and (wanted is None or key == wanted)
+        ]
+        if not coordinators:
+            raise HomeAssistantError("没有可用的安吉星配置条目")
+        if not trip_id:
+            return {"trip_id": "", "points": []}
+        points = await coordinators[0].async_get_trip_track(trip_id)
+        return {"trip_id": trip_id, "points": points}
+
+    if hass.services.has_service(DOMAIN, SERVICE_GET_TRIP_TRACK):
+        hass.services.async_remove(DOMAIN, SERVICE_GET_TRIP_TRACK)
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_GET_TRIP_TRACK,
+        _async_get_trip_track,
+        schema=SERVICE_GET_TRIP_TRACK_SCHEMA,
+        supports_response=SupportsResponse.ONLY,
+    )
+
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    coordinator = (hass.data.get(DOMAIN, {}).get(entry.entry_id) or {}).get("coordinator")
+    if coordinator is not None and hasattr(coordinator, "async_cancel_pending_refresh"):
+        coordinator.async_cancel_pending_refresh()
     unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unloaded:
+        if hass.services.has_service(DOMAIN, SERVICE_GET_TRIP_TRACK):
+            hass.services.async_remove(DOMAIN, SERVICE_GET_TRIP_TRACK)
         hass.data[DOMAIN].pop(entry.entry_id, None)
     return unloaded
