@@ -6,6 +6,7 @@ from typing import Any
 import voluptuous as vol
 
 from homeassistant.config_entries import ConfigFlow, ConfigFlowResult
+from homeassistant.helpers import selector
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import OnStarApi, OnStarAuthError, OnStarError, OnStarPinError
@@ -13,16 +14,20 @@ from .const import (
     CONF_GEOCODE, CONF_PERM_TOKEN, CONF_PIN, CONF_USERNAME, CONF_VIN, DOMAIN,
 )
 
+_PASSWORD_SELECTOR = selector.TextSelector(
+    selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
+)
+
 STEP_USER_SCHEMA = vol.Schema(
     {
         vol.Required(CONF_USERNAME): str,
-        vol.Required(CONF_PERM_TOKEN): str,
+        vol.Required(CONF_PERM_TOKEN): _PASSWORD_SELECTOR,
         vol.Required(CONF_VIN): str,
-        vol.Optional(CONF_PIN, default=""): str,
+        vol.Optional(CONF_PIN, default=""): _PASSWORD_SELECTOR,
         vol.Optional(CONF_GEOCODE, default=False): bool,
     }
 )
-STEP_TOKEN_SCHEMA = vol.Schema({vol.Required(CONF_PERM_TOKEN): str})
+STEP_TOKEN_SCHEMA = vol.Schema({vol.Required(CONF_PERM_TOKEN): _PASSWORD_SELECTOR})
 
 
 class OnStarConfigFlow(ConfigFlow, domain=DOMAIN):
