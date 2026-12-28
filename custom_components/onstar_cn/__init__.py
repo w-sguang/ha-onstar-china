@@ -12,7 +12,7 @@ from homeassistant.config_entries import (
     ConfigEntryNotReady,
 )
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.aiohttp_client import async_create_clientsession
 
 from .api import OnStarApi, OnStarAuthError, OnStarError
 from .const import CONF_PERM_TOKEN, CONF_PIN, CONF_USERNAME, CONF_VIN, DOMAIN
@@ -24,7 +24,8 @@ PLATFORMS = ["button", "sensor", "binary_sensor", "device_tracker"]
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    session = async_get_clientsession(hass)
+    # PIN cookies must be isolated per entry; HA detaches this session on unload.
+    session = async_create_clientsession(hass)
     api = OnStarApi(
         session,
         username=entry.data[CONF_USERNAME],

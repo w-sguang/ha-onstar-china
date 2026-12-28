@@ -7,7 +7,7 @@ import voluptuous as vol
 
 from homeassistant.config_entries import ConfigFlow, ConfigFlowResult
 from homeassistant.helpers import selector
-from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.aiohttp_client import async_create_clientsession
 
 from .api import OnStarApi, OnStarAuthError, OnStarError, OnStarPinError
 from .const import (
@@ -36,27 +36,33 @@ class OnStarConfigFlow(ConfigFlow, domain=DOMAIN):
     async def _check(self, username: str, perm_token: str, vin: str,
                      pin: str = "") -> str | None:
         """校验凭据；返回错误 key 或 None。"""
-        api = OnStarApi(
-            async_get_clientsession(self.hass),
-            username=username, perm_token=perm_token, vin=vin, pin=pin,
-        )
+        # A flow check is temporary and must not share PIN cookies with any entry.
+        session = async_create_clientsession(self.hass, auto_cleanup=False)
         try:
-            await api.async_refresh()
-        except OnStarAuthError:
-            return "invalid_auth"
-        except OnStarError:
-            return "invalid_auth"
-        except Exception:  # noqa: BLE001
-            return "cannot_connect"
-        # 填了服务密码就顺手校验一下，避免装好了才发现写操作不能用
-        if pin:
+            api = OnStarApi(
+                session,
+                username=username, perm_token=perm_token, vin=vin, pin=pin,
+            )
             try:
-                await api.async_verify_pin()
-            except OnStarPinError:
-                return "invalid_pin"
+                await api.async_refresh()
+            except OnStarAuthError:
+                return "invalid_auth"
+            except OnStarError:
+                return "invalid_auth"
             except Exception:  # noqa: BLE001
                 return "cannot_connect"
-        return None
+            # 填了服务密码就顺手校验一下，避免装好了才发现写操作不能用
+            if pin:
+                try:
+                    await api.async_verify_pin()
+                except OnStarPinError:
+                    return "invalid_pin"
+                except Exception:  # noqa: BLE001
+                    return "cannot_connect"
+            return None
+        finally:
+            # Detach only this session; HA owns the shared connector.
+            session.detach()
 
     # ---------- 首次配置 ----------
     async def async_step_user(
