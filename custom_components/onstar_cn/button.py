@@ -1,7 +1,10 @@
 """远程控制按钮。"""
 from __future__ import annotations
 
+import asyncio
 import logging
+
+import aiohttp
 
 from homeassistant.components import persistent_notification
 from homeassistant.components.button import ButtonEntity
@@ -10,7 +13,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .api import OnStarApi, OnStarError
+from .api import CommandError, OnStarApi, OnStarAuthError, OnStarError, OnStarPinError
 from .const import (
     CMD_CANCEL_FLASH, CMD_CANCEL_START, CMD_DIAGNOSTICS, CMD_FLASH, CMD_LOCK,
     CMD_LOCATION, CMD_START, CMD_UNLOCK, DOMAIN, EVENT_COMMAND,
@@ -65,19 +68,31 @@ class OnStarButton(ButtonEntity):
         _LOGGER.debug("按下 %s -> %s", self.name, self._cmd)
         try:
             res = await self._api.async_run(self._cmd)
-        except OnStarError as err:
-            self._report(ok=False, res=self._api.last_result or {})
-            raise HomeAssistantError(f"安吉星「{self.name}」失败：{err}") from err
+            status = str(res.get("status") or "").strip().lower()
+            if status not in {"success", "succeeded"}:
+                raise CommandError("unknown", "无法确认执行结果，请核实车辆状态")
+            if self._action == "refresh":
+                await self._apply_status(res)
+            elif self._action == "location":
+                if not await self._apply_location(res):
+                    raise CommandError("failed", "未返回位置数据")
+        except (OnStarError, aiohttp.ClientError, asyncio.TimeoutError,
+                ValueError, TypeError, AttributeError, KeyError) as err:
+            result = {"status": "unknown", "message": "无法确认执行结果，请核实车辆状态"}
+            if isinstance(err, CommandError):
+                result = {"status": err.status, "message": str(err)}
+            elif isinstance(err, OnStarPinError):
+                result = {"status": "failed", "message": "服务密码未配置或校验失败"}
+            elif isinstance(err, OnStarAuthError):
+                result = {"status": "failed", "message": "认证失败，请检查登录凭据"}
+            self._report(ok=False, res=result)
+            raise HomeAssistantError(
+                f"安吉星「{self.name}」：{result['message']}"
+            ) from err
 
-        if self._action == "refresh":
-            await self._apply_status(res)
-        elif self._action == "location":
-            if not await self._apply_location(res):
-                self._report(ok=False, res={
-                    "status": "failed", "message": "未返回位置数据"})
-                raise HomeAssistantError("安吉星未返回车辆位置（车辆可能在地库/无信号）")
-
-        self._report(ok=True, res=self._api.last_result or {})
+        self._report(ok=True, res={
+            "status": status, "message": "",
+        })
 
     # ---------- 后处理 ----------
     async def _apply_status(self, res: dict) -> None:
@@ -101,18 +116,22 @@ class OnStarButton(ButtonEntity):
         return True
 
     def _report(self, ok: bool, res: dict) -> None:
+        notification_id = f"onstar_cn_cmd_{self._entry_id}"
         self.hass.bus.async_fire(EVENT_COMMAND, {
+            "entry_id": self._entry_id,
             "name": self.name, "cmd": self._cmd,
             "success": ok, "status": res.get("status"),
             "message": res.get("message"),
         })
         if ok:
-            persistent_notification.async_dismiss(self.hass, "onstar_cn_cmd")
+            persistent_notification.async_dismiss(self.hass, notification_id)
             return
         msg = res.get("message") or "未知错误"
         title = "需要服务密码" if "服务密码" in msg else "安吉星指令失败"
+        if res.get("status") in {"unknown", "timeout"}:
+            title = "安吉星指令结果未知"
         persistent_notification.async_create(
             self.hass,
-            f"「{self.name}」执行失败\n状态：{res.get('status')}\n信息：{msg}",
-            title=title, notification_id="onstar_cn_cmd",
+            f"「{self.name}」未确认成功\n状态：{res.get('status')}\n信息：{msg}",
+            title=title, notification_id=notification_id,
         )

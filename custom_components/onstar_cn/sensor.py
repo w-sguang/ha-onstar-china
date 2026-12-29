@@ -151,6 +151,7 @@ class OnStarLastCommand(SensorEntity):
         self.hass = hass
         self._attr_unique_id = f"{entry.data['vin']}_last_command"
         self._attr_device_info = build_device_info(entry.data["vin"], vehicle)
+        self._entry_id = entry.entry_id
         self._state = "无"
         self._attrs: dict = {}
 
@@ -163,8 +164,11 @@ class OnStarLastCommand(SensorEntity):
         # 注意：必须是协程。HA 会把同步监听回调放到执行器线程里跑，
         # 那里调 async_write_ha_state 会变成空操作（状态不更新）。
         d = event.data
-        ok = d.get("success")
-        self._state = "成功" if ok else "失败"
+        if d.get("entry_id") != self._entry_id:
+            return
+        self._state = "成功" if d.get("success") is True else "失败"
+        if d.get("status") in {"timeout", "unknown"}:
+            self._state = "结果未知"
         self._attrs = {
             "指令": d.get("name"),
             "状态": d.get("status"),

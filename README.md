@@ -29,7 +29,7 @@
 | 上次行程里程 / 上次行程油耗 | `sensor` | 上一段行程数据 |
 | 综合油耗 | `sensor` | 全生命周期平均油耗 |
 | **胎压告警** | `binary_sensor` | 任一胎压异常时 `on` |
-| **最后指令结果** | `sensor` | 上一条远程指令的「成功 / 失败」 |
+| **最后指令结果** | `sensor` | 上一条远程指令的「成功 / 失败 / 结果未知」 |
 | **车辆信息** | `sensor` | 品牌 / 车系 / 年款（诊断实体） |
 
 **特性**
@@ -124,7 +124,7 @@ automation:
           entity_id: button.an_ji_xing_094753_shang_suo_che_men
 ```
 
-是否锁成功，看 **最后指令结果** 传感器或 `onstar_cn_command` 事件（下面有示例）。
+是否收到云端成功确认，看 **最后指令结果** 传感器或 `onstar_cn_command` 事件（下面有示例）。超时或结果未知不代表指令未执行，请核实车辆实际状态。
 
 ### 自动化：胎压异常提醒
 
@@ -143,7 +143,7 @@ automation:
 
 ### 指令结果通知
 
-每次远程指令（锁车/解锁/启动…）完成后，会触发事件 `onstar_cn_command`：
+每次远程指令（锁车/解锁/启动…）得出结果后，会触发事件 `onstar_cn_command`。`entry_id` 对应车辆的配置条目，`success` 仅在云端明确确认成功时为 `true`；超时或结果未知时为 `false`，请核实实际车况。
 
 ```yaml
 automation:
@@ -156,7 +156,7 @@ automation:
         data:
           message: >-
             指令「{{ trigger.event.data.name }}」
-            {{ '成功 ✅' if trigger.event.data.success else '失败 ❌ ' + (trigger.event.data.message or '') }}
+            {{ '成功 ✅' if trigger.event.data.success else '未确认成功 ⚠️ ' + (trigger.event.data.message or '') }}
 ```
 
 ---

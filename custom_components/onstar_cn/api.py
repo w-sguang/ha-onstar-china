@@ -37,6 +37,14 @@ class OnStarError(Exception):
     """安吉星接口错误。"""
 
 
+class CommandError(OnStarError):
+    """A remote command did not receive an explicit successful result."""
+
+    def __init__(self, status: str, message: str) -> None:
+        super().__init__(message)
+        self.status = status
+
+
 class OnStarAuthError(OnStarError):
     """凭据/令牌失效，需要重新提供 perm_token。"""
 
@@ -229,39 +237,50 @@ class OnStarApi:
         )
         return (d.get("data") or {}).get("commandResponse") or {}
 
+    def _record_command_result(self, cmd: str, status: str, message: str) -> None:
+        self.last_result = {
+            "cmd": cmd, "status": status, "message": message,
+            "time": _dt.datetime.now().isoformat(timespec="seconds"),
+        }
+
     async def async_run(self, cmd: str, timeout: int = 120, interval: int = 3) -> dict:
-        """下发指令并轮询结果。结果写入 self.last_result。"""
+        """仅在云端明确确认成功时返回；失败或结果未知均抛出异常。"""
         try:
             rid = await self.async_control(cmd)
-        except OnStarError as err:
-            self.last_result = {
-                "cmd": cmd, "status": "failed", "message": str(err),
-                "time": _dt.datetime.now().isoformat(timespec="seconds"),
-            }
-            raise
-        deadline = time.time() + timeout
-        last: dict = {}
-        while time.time() < deadline:
-            res = await self.async_result(rid)
-            if res:
-                last = res
-                status = (res.get("status") or "").lower()
-                if status and status not in ("inprogress", "in_progress",
-                                             "pending", "request_success"):
-                    self.last_result = {
-                        "cmd": cmd,
-                        "status": res.get("status"),
-                        "message": res.get("errorMessage") or res.get("message") or "",
-                        "time": _dt.datetime.now().isoformat(timespec="seconds"),
-                    }
+            deadline = time.monotonic() + timeout
+            while (remaining := deadline - time.monotonic()) > 0:
+                try:
+                    res = await asyncio.wait_for(self.async_result(rid), remaining)
+                except asyncio.TimeoutError:
+                    break
+                status = str(res.get("status") or "").strip().lower()
+                if status in {"success", "succeeded"}:
+                    self._record_command_result(cmd, status, "")
                     return res
-            await asyncio.sleep(interval)
-        last = last or {"status": "timeout"}
-        self.last_result = {
-            "cmd": cmd, "status": last.get("status", "timeout"),
-            "message": "等待结果超时", "time": _dt.datetime.now().isoformat(timespec="seconds"),
-        }
-        return last
+                if status == "timeout":
+                    raise CommandError("timeout", "云端等待超时，请核实车辆状态")
+                if status in {"failed", "failure", "rejected", "canceled", "cancelled", "error"}:
+                    raise CommandError(status, "车辆指令执行失败")
+                if status not in {"", "inprogress", "in_progress", "pending", "request_success"}:
+                    raise CommandError("unknown", "无法确认执行结果，请核实车辆状态")
+                await asyncio.sleep(min(interval, max(0, deadline - time.monotonic())))
+            raise CommandError("timeout", "等待结果超时，请核实车辆状态")
+        except CommandError as err:
+            self._record_command_result(cmd, err.status, str(err))
+            raise
+        except OnStarPinError:
+            self._record_command_result(cmd, "failed", "服务密码未配置或校验失败")
+            raise
+        except OnStarAuthError:
+            self._record_command_result(cmd, "failed", "认证失败，请检查登录凭据")
+            raise
+        except (OnStarError, aiohttp.ClientError, asyncio.TimeoutError,
+                ValueError, TypeError, AttributeError, KeyError):
+            # 网络中断或异常响应不能证明车辆没有执行该指令。
+            self._record_command_result(
+                cmd, "unknown", "无法确认执行结果，请核实车辆状态"
+            )
+            raise
 
     # ---------- 只读车况 ----------
     async def async_diagnostics(self) -> dict:
