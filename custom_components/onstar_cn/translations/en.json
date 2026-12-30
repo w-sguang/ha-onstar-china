@@ -45,7 +45,8 @@
     },
     "abort": {
       "already_configured": "This vehicle is already configured",
-      "reauth_successful": "Re-authentication successful"
+      "reauth_successful": "Re-authentication successful",
+      "reconfigure_successful": "Reconfiguration successful"
     }
   }
 }

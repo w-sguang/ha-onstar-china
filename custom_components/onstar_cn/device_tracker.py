@@ -76,7 +76,6 @@ class OnStarTracker(TrackerEntity, RestoreEntity):
         self._raw_lon = _f("原始经度")
         self._updated = attrs.get("数据时间")
         self._address = attrs.get("地址")
-        self._attr_location_name = self._address
 
     # ---------- TrackerEntity ----------
     @property
